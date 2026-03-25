@@ -1,0 +1,1561 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ScaleGate — Distributed Rate Limiter</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;700&family=Syne:wght@400;500;700;800&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --bg:        #090b10;
+    --bg2:       #0d1117;
+    --bg3:       #131920;
+    --border:    rgba(255,255,255,0.07);
+    --border2:   rgba(255,255,255,0.12);
+    --text:      #e2e8f0;
+    --muted:     #64748b;
+    --accent:    #00ff88;
+    --accent2:   #0066ff;
+    --danger:    #ff4444;
+    --warning:   #ffaa00;
+    --purple:    #a855f7;
+    --teal:      #14b8a6;
+    --mono:      'JetBrains Mono', monospace;
+    --sans:      'Syne', sans-serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* ── Grid bg ── */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background-image:
+      linear-gradient(rgba(0,255,136,0.03) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(0,255,136,0.03) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* ── Layout ── */
+  .shell { position: relative; z-index: 1; display: flex; min-height: 100vh; }
+
+  /* ── Sidebar ── */
+  .sidebar {
+    width: 220px;
+    flex-shrink: 0;
+    background: var(--bg2);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    overflow-y: auto;
+  }
+
+  .logo {
+    padding: 24px 20px 20px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .logo-mark {
+    display: flex; align-items: center; gap: 10px;
+    font-family: var(--sans);
+    font-size: 17px;
+    font-weight: 800;
+    letter-spacing: -0.5px;
+    color: #fff;
+  }
+
+  .logo-icon {
+    width: 30px; height: 30px;
+    background: var(--accent);
+    border-radius: 8px;
+    display: flex; align-items: center; justify-content: center;
+  }
+
+  .logo-icon svg { color: #000; }
+  .logo-sub { font-size: 10px; color: var(--muted); font-family: var(--mono); margin-top: 3px; letter-spacing: 0.5px; }
+
+  .nav { padding: 16px 12px; flex: 1; }
+
+  .nav-section { font-size: 10px; color: var(--muted); font-family: var(--mono); letter-spacing: 1px; padding: 8px 8px 6px; text-transform: uppercase; }
+
+  .nav-item {
+    display: flex; align-items: center; gap: 10px;
+    padding: 9px 10px;
+    border-radius: 8px;
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--muted);
+    cursor: pointer;
+    transition: all 0.15s;
+    margin-bottom: 2px;
+    border: none; background: none; width: 100%; text-align: left;
+  }
+
+  .nav-item:hover { background: rgba(255,255,255,0.05); color: var(--text); }
+  .nav-item.active { background: rgba(0,255,136,0.08); color: var(--accent); }
+  .nav-item.active .nav-dot { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+
+  .nav-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--border2); flex-shrink: 0; }
+
+  .status-pill {
+    margin: 16px 12px;
+    padding: 10px 12px;
+    background: rgba(0,255,136,0.06);
+    border: 1px solid rgba(0,255,136,0.15);
+    border-radius: 10px;
+    font-family: var(--mono);
+    font-size: 11px;
+  }
+
+  .status-pill .sl { color: var(--muted); }
+  .status-pill .sv { color: var(--accent); font-weight: 700; }
+  .status-dot {
+    display: inline-block; width: 7px; height: 7px;
+    background: var(--accent); border-radius: 50%;
+    margin-right: 6px;
+    animation: pulse-dot 2s ease-in-out infinite;
+  }
+
+  @keyframes pulse-dot {
+    0%,100% { opacity: 1; box-shadow: 0 0 0 0 rgba(0,255,136,0.4); }
+    50% { opacity: 0.7; box-shadow: 0 0 0 4px rgba(0,255,136,0); }
+  }
+
+  /* ── Main ── */
+  .main { flex: 1; overflow: hidden; }
+
+  .topbar {
+    height: 60px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center;
+    padding: 0 28px;
+    gap: 16px;
+    background: rgba(9,11,16,0.8);
+    backdrop-filter: blur(10px);
+    position: sticky; top: 0; z-index: 10;
+  }
+
+  .topbar-title { font-size: 15px; font-weight: 700; flex: 1; }
+  .topbar-time { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+
+  .refresh-btn {
+    padding: 7px 14px;
+    background: rgba(0,255,136,0.08);
+    border: 1px solid rgba(0,255,136,0.2);
+    color: var(--accent);
+    border-radius: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .refresh-btn:hover { background: rgba(0,255,136,0.15); }
+
+  .content { padding: 28px; max-width: 1400px; }
+
+  /* ── Stat Cards ── */
+  .stat-grid {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 16px;
+    margin-bottom: 24px;
+  }
+
+  .stat-card {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+    position: relative;
+    overflow: hidden;
+    transition: border-color 0.2s;
+  }
+
+  .stat-card:hover { border-color: var(--border2); }
+
+  .stat-card::before {
+    content: '';
+    position: absolute;
+    top: 0; left: 0; right: 0;
+    height: 2px;
+  }
+
+  .stat-card.green::before  { background: linear-gradient(90deg, var(--accent), transparent); }
+  .stat-card.blue::before   { background: linear-gradient(90deg, var(--accent2), transparent); }
+  .stat-card.red::before    { background: linear-gradient(90deg, var(--danger), transparent); }
+  .stat-card.purple::before { background: linear-gradient(90deg, var(--purple), transparent); }
+
+  .stat-label { font-size: 11px; color: var(--muted); font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.8px; margin-bottom: 10px; }
+  .stat-value { font-size: 32px; font-weight: 800; line-height: 1; letter-spacing: -1px; }
+  .stat-value.green  { color: var(--accent); }
+  .stat-value.blue   { color: var(--accent2); }
+  .stat-value.red    { color: var(--danger); }
+  .stat-value.purple { color: var(--purple); }
+  .stat-sub { font-size: 11px; color: var(--muted); margin-top: 8px; font-family: var(--mono); }
+
+  /* ── Two column layout ── */
+  .two-col { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 24px; }
+  .three-col { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 16px; margin-bottom: 24px; }
+
+  /* ── Panel ── */
+  .panel {
+    background: var(--bg2);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+  }
+
+  .panel-header {
+    padding: 16px 20px;
+    border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 10px;
+  }
+
+  .panel-title { font-size: 13px; font-weight: 700; letter-spacing: 0.3px; flex: 1; }
+  .panel-badge {
+    font-size: 10px; font-family: var(--mono);
+    padding: 3px 8px; border-radius: 20px;
+    background: rgba(255,255,255,0.06); color: var(--muted);
+  }
+
+  .panel-body { padding: 20px; }
+
+  /* ── Chart canvas ── */
+  .chart-wrap { position: relative; height: 180px; }
+  canvas { border-radius: 4px; }
+
+  /* ── Live feed ── */
+  .feed {
+    font-family: var(--mono);
+    font-size: 11px;
+    height: 220px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border2) transparent;
+  }
+
+  .feed-row {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 0;
+    border-bottom: 1px solid rgba(255,255,255,0.03);
+    animation: fadeIn 0.3s ease;
+  }
+
+  @keyframes fadeIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+  .feed-time  { color: var(--muted); min-width: 58px; }
+  .feed-badge { padding: 2px 7px; border-radius: 4px; font-size: 10px; font-weight: 700; min-width: 56px; text-align: center; }
+  .badge-ok   { background: rgba(0,255,136,0.12); color: var(--accent); }
+  .badge-429  { background: rgba(255,68,68,0.12);  color: var(--danger); }
+  .badge-503  { background: rgba(255,170,0,0.12);  color: var(--warning); }
+  .feed-id    { color: var(--purple); min-width: 90px; overflow: hidden; text-overflow: ellipsis; }
+  .feed-path  { color: var(--muted); flex: 1; }
+  .feed-algo  { color: var(--teal); min-width: 50px; text-align: right; }
+
+  /* ── Tester ── */
+  .tester { padding: 20px; }
+
+  .form-row { display: flex; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+
+  .field { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 140px; }
+  .field label { font-size: 11px; color: var(--muted); font-family: var(--mono); }
+
+  .field input, .field select {
+    background: var(--bg3);
+    border: 1px solid var(--border2);
+    color: var(--text);
+    padding: 9px 12px;
+    border-radius: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    outline: none;
+    transition: border-color 0.15s;
+    width: 100%;
+  }
+
+  .field input:focus, .field select:focus { border-color: var(--accent); }
+  .field select option { background: var(--bg3); }
+
+  .fire-btn {
+    align-self: flex-end;
+    padding: 9px 20px;
+    background: var(--accent);
+    color: #000;
+    border: none;
+    border-radius: 8px;
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s;
+    white-space: nowrap;
+  }
+  .fire-btn:hover { background: #00cc70; transform: translateY(-1px); }
+  .fire-btn:active { transform: none; }
+
+  .burst-btn {
+    padding: 9px 16px;
+    background: rgba(255,68,68,0.1);
+    border: 1px solid rgba(255,68,68,0.3);
+    color: var(--danger);
+    border-radius: 8px;
+    font-family: var(--sans);
+    font-size: 13px;
+    font-weight: 700;
+    cursor: pointer;
+    transition: all 0.15s;
+    white-space: nowrap;
+    align-self: flex-end;
+  }
+  .burst-btn:hover { background: rgba(255,68,68,0.18); }
+
+  /* ── Response box ── */
+  .response-box {
+    background: var(--bg3);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    font-family: var(--mono);
+    font-size: 11px;
+    min-height: 80px;
+    line-height: 1.7;
+    white-space: pre-wrap;
+    word-break: break-all;
+    color: var(--muted);
+    max-height: 180px;
+    overflow-y: auto;
+  }
+
+  .r-ok   { color: var(--accent); }
+  .r-429  { color: var(--danger); }
+  .r-warn { color: var(--warning); }
+  .r-key  { color: var(--teal); }
+  .r-val  { color: #e2e8f0; }
+
+  /* ── Algorithm explainer ── */
+  .algo-tabs { display: flex; gap: 8px; margin-bottom: 16px; }
+  .algo-tab {
+    padding: 7px 14px; border-radius: 8px; font-size: 12px; font-weight: 600;
+    font-family: var(--mono); cursor: pointer; border: 1px solid var(--border2);
+    background: none; color: var(--muted); transition: all 0.15s;
+  }
+  .algo-tab.active { background: rgba(0,255,136,0.1); border-color: rgba(0,255,136,0.3); color: var(--accent); }
+
+  .algo-content { display: none; }
+  .algo-content.active { display: block; }
+
+  .algo-desc { font-size: 12px; color: var(--muted); line-height: 1.7; margin-bottom: 14px; }
+
+  /* ── Bucket visual ── */
+  .bucket-wrap { display: flex; align-items: flex-end; gap: 4px; height: 80px; }
+  .bucket-seg {
+    flex: 1; border-radius: 3px 3px 0 0;
+    transition: height 0.4s cubic-bezier(0.34,1.56,0.64,1), background 0.3s;
+  }
+
+  /* ── Window visual ── */
+  .window-track {
+    height: 32px; background: var(--bg3); border-radius: 6px;
+    position: relative; overflow: hidden; border: 1px solid var(--border);
+  }
+  .window-dot {
+    position: absolute; top: 50%; transform: translateY(-50%);
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--accent); transition: left 0.3s ease;
+  }
+  .window-cursor {
+    position: absolute; right: 0; top: 0; bottom: 0;
+    width: 2px; background: rgba(255,68,68,0.6);
+  }
+
+  /* ── Admin panel ── */
+  .tier-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+
+  .tier-card {
+    background: var(--bg3);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 16px;
+  }
+
+  .tier-name {
+    font-size: 11px; font-family: var(--mono); text-transform: uppercase;
+    letter-spacing: 1px; margin-bottom: 10px; font-weight: 700;
+  }
+  .tier-name.free  { color: var(--muted); }
+  .tier-name.pro   { color: var(--accent2); }
+  .tier-name.enterprise { color: var(--purple); }
+  .tier-name.anonymous  { color: var(--warning); }
+
+  .tier-stat { display: flex; justify-content: space-between; margin-bottom: 6px; font-size: 12px; }
+  .tier-stat .tl { color: var(--muted); font-family: var(--mono); }
+  .tier-stat .tv { font-weight: 600; font-family: var(--mono); }
+
+  .edit-tier-btn {
+    margin-top: 10px; width: 100%; padding: 7px;
+    background: rgba(255,255,255,0.04); border: 1px solid var(--border2);
+    color: var(--text); border-radius: 7px; font-size: 12px; font-family: var(--mono);
+    cursor: pointer; transition: all 0.15s;
+  }
+  .edit-tier-btn:hover { background: rgba(255,255,255,0.08); }
+
+  /* ── Modal ── */
+  .modal-overlay {
+    position: fixed; inset: 0; background: rgba(0,0,0,0.7);
+    z-index: 100; display: none; align-items: center; justify-content: center;
+  }
+  .modal-overlay.open { display: flex; }
+  .modal {
+    background: var(--bg2); border: 1px solid var(--border2);
+    border-radius: 16px; padding: 28px; width: 440px; max-width: 90vw;
+  }
+  .modal-title { font-size: 16px; font-weight: 700; margin-bottom: 20px; }
+  .modal-actions { display: flex; gap: 10px; margin-top: 20px; justify-content: flex-end; }
+  .btn-cancel { padding: 9px 16px; background: none; border: 1px solid var(--border2); color: var(--muted); border-radius: 8px; cursor: pointer; font-family: var(--sans); }
+  .btn-save   { padding: 9px 18px; background: var(--accent); color: #000; border: none; border-radius: 8px; cursor: pointer; font-family: var(--sans); font-weight: 700; }
+
+  /* ── Page sections ── */
+  .page { display: none; }
+  .page.active { display: block; }
+
+  /* ── Health ring ── */
+  .health-rings { display: flex; gap: 20px; align-items: center; justify-content: center; padding: 20px 0; }
+  .ring-wrap { text-align: center; }
+  .ring-label { font-size: 11px; color: var(--muted); font-family: var(--mono); margin-top: 8px; }
+
+  /* ── Scrollbar ── */
+  ::-webkit-scrollbar { width: 4px; height: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 2px; }
+
+  /* ── Toast ── */
+  .toast {
+    position: fixed; bottom: 24px; right: 24px; z-index: 200;
+    padding: 12px 18px; background: var(--bg2); border: 1px solid var(--border2);
+    border-radius: 10px; font-family: var(--mono); font-size: 12px;
+    transform: translateY(20px); opacity: 0;
+    transition: all 0.3s cubic-bezier(0.34,1.56,0.64,1);
+  }
+  .toast.show { transform: translateY(0); opacity: 1; }
+  .toast.ok   { border-color: rgba(0,255,136,0.4); color: var(--accent); }
+  .toast.err  { border-color: rgba(255,68,68,0.4);  color: var(--danger); }
+
+  /* ── Compare table ── */
+  .compare-table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12px; }
+  .compare-table th { padding: 10px 14px; text-align: left; color: var(--muted); font-weight: 500; border-bottom: 1px solid var(--border); }
+  .compare-table td { padding: 10px 14px; border-bottom: 1px solid rgba(255,255,255,0.03); }
+  .compare-table tr:hover td { background: rgba(255,255,255,0.02); }
+  .ct-win  { color: var(--accent); font-weight: 700; }
+  .ct-lose { color: var(--danger); }
+  .ct-tie  { color: var(--warning); }
+
+  @media (max-width: 900px) {
+    .stat-grid { grid-template-columns: 1fr 1fr; }
+    .two-col, .three-col { grid-template-columns: 1fr; }
+    .sidebar { width: 60px; }
+    .nav-item span, .logo-mark span, .logo-sub, .status-pill { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="shell">
+
+<!-- ── Sidebar ── -->
+<aside class="sidebar">
+  <div class="logo">
+    <div class="logo-mark">
+      <div class="logo-icon">
+        <svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+          <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/>
+        </svg>
+      </div>
+      <span>ScaleGate</span>
+    </div>
+    <div class="logo-sub">v1.0.0 · DISTRIBUTED</div>
+  </div>
+
+  <nav class="nav">
+    <div class="nav-section">Monitor</div>
+    <button class="nav-item active" onclick="showPage('dashboard', this)">
+      <div class="nav-dot"></div><span>Dashboard</span>
+    </button>
+    <button class="nav-item" onclick="showPage('live', this)">
+      <div class="nav-dot"></div><span>Live Feed</span>
+    </button>
+
+    <div class="nav-section" style="margin-top:12px">Test</div>
+    <button class="nav-item" onclick="showPage('tester', this)">
+      <div class="nav-dot"></div><span>API Tester</span>
+    </button>
+    <button class="nav-item" onclick="showPage('algorithms', this)">
+      <div class="nav-dot"></div><span>Algorithms</span>
+    </button>
+
+    <div class="nav-section" style="margin-top:12px">Config</div>
+    <button class="nav-item" onclick="showPage('admin', this)">
+      <div class="nav-dot"></div><span>Admin Panel</span>
+    </button>
+    <button class="nav-item" onclick="showPage('compare', this)">
+      <div class="nav-dot"></div><span>Compare</span>
+    </button>
+  </nav>
+
+  <div class="status-pill">
+    <div style="margin-bottom:4px"><span class="status-dot"></span><span class="sv" id="sb-status">ONLINE</span></div>
+    <div><span class="sl">redis </span><span class="sv" id="sb-redis">OK</span></div>
+    <div><span class="sl">uptime </span><span class="sv" id="sb-uptime">—</span></div>
+  </div>
+</aside>
+
+<!-- ── Main ── -->
+<main class="main">
+  <div class="topbar">
+    <div class="topbar-title" id="page-title">Dashboard</div>
+    <div class="topbar-time" id="clock">—</div>
+    <button class="refresh-btn" onclick="refreshAll()">↺ Refresh</button>
+  </div>
+
+  <div class="content">
+
+    <!-- ════════════════ DASHBOARD ════════════════ -->
+    <div class="page active" id="page-dashboard">
+
+      <div class="stat-grid">
+        <div class="stat-card green">
+          <div class="stat-label">Requests Allowed</div>
+          <div class="stat-value green" id="stat-allowed">0</div>
+          <div class="stat-sub" id="stat-allowed-rate">— req/s</div>
+        </div>
+        <div class="stat-card red">
+          <div class="stat-label">Rate Limited (429)</div>
+          <div class="stat-value red" id="stat-denied">0</div>
+          <div class="stat-sub" id="stat-denied-pct">0% of traffic</div>
+        </div>
+        <div class="stat-card blue">
+          <div class="stat-label">Avg Latency</div>
+          <div class="stat-value blue" id="stat-latency">—</div>
+          <div class="stat-sub">P50 overhead ms</div>
+        </div>
+        <div class="stat-card purple">
+          <div class="stat-label">Active Buckets</div>
+          <div class="stat-value purple" id="stat-buckets">—</div>
+          <div class="stat-sub">tracked identifiers</div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">Request throughput</div>
+            <div class="panel-badge" id="chart-total-badge">0 total</div>
+          </div>
+          <div class="panel-body">
+            <div class="chart-wrap"><canvas id="throughputChart"></canvas></div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">Rate limited vs allowed</div>
+            <div class="panel-badge" id="chart-ratio-badge">0% blocked</div>
+          </div>
+          <div class="panel-body">
+            <div class="chart-wrap"><canvas id="ratioChart"></canvas></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">Redis latency distribution</div>
+            <div class="panel-badge">ms per operation</div>
+          </div>
+          <div class="panel-body">
+            <div class="chart-wrap"><canvas id="latencyChart"></canvas></div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-header">
+            <div class="panel-title">Algorithm split</div>
+            <div class="panel-badge">by request count</div>
+          </div>
+          <div class="panel-body" style="display:flex;align-items:center;gap:24px">
+            <div class="chart-wrap" style="flex:1"><canvas id="algoChart"></canvas></div>
+            <div style="font-family:var(--mono);font-size:12px;display:flex;flex-direction:column;gap:10px;min-width:120px">
+              <div><span style="color:var(--accent)">■</span> Token Bucket <span id="tb-pct" style="color:var(--muted)">—</span></div>
+              <div><span style="color:var(--accent2)">■</span> Sliding Window <span id="sw-pct" style="color:var(--muted)">—</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+
+    <!-- ════════════════ LIVE FEED ════════════════ -->
+    <div class="page" id="page-live">
+      <div class="panel" style="margin-bottom:16px">
+        <div class="panel-header">
+          <div class="panel-title">Live request stream</div>
+          <div class="panel-badge" id="feed-count-badge">0 events</div>
+          <button onclick="clearFeed()" style="font-size:11px;font-family:var(--mono);background:none;border:1px solid var(--border2);color:var(--muted);padding:4px 10px;border-radius:6px;cursor:pointer">Clear</button>
+        </div>
+        <div class="panel-body" style="padding-top:0">
+          <div style="display:flex;gap:8px;margin-bottom:12px;font-family:var(--mono);font-size:11px;color:var(--muted);padding-top:16px">
+            <span style="min-width:58px">TIME</span>
+            <span style="min-width:56px">STATUS</span>
+            <span style="min-width:90px">CLIENT</span>
+            <span style="flex:1">PATH</span>
+            <span style="min-width:50px;text-align:right">ALGO</span>
+          </div>
+          <div class="feed" id="live-feed"></div>
+        </div>
+      </div>
+
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-header"><div class="panel-title">Top rate-limited clients</div></div>
+          <div class="panel-body">
+            <div id="top-limited" style="font-family:var(--mono);font-size:12px;"></div>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-header"><div class="panel-title">Health status</div></div>
+          <div class="panel-body">
+            <div id="health-detail" style="font-family:var(--mono);font-size:12px;line-height:2;"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ════════════════ TESTER ════════════════ -->
+    <div class="page" id="page-tester">
+      <div class="panel" style="margin-bottom:16px">
+        <div class="panel-header"><div class="panel-title">API Request Tester</div><div class="panel-badge">fire live requests at ScaleGate</div></div>
+        <div class="tester">
+          <div class="form-row">
+            <div class="field" style="max-width:120px">
+              <label>Method</label>
+              <select id="t-method"><option>GET</option><option>POST</option></select>
+            </div>
+            <div class="field">
+              <label>Endpoint</label>
+              <select id="t-endpoint">
+                <option value="/api/v1/data">/api/v1/data</option>
+                <option value="/api/v1/users">/api/v1/users</option>
+                <option value="/api/v1/products">/api/v1/products</option>
+                <option value="/api/v1/orders">/api/v1/orders</option>
+                <option value="/auth/login">/auth/login</option>
+                <option value="/internal/health">/internal/health</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>Token (tier)</label>
+              <select id="t-token">
+                <option value="">None (anonymous / IP)</option>
+                <option value="free">free tier</option>
+                <option value="pro">pro tier</option>
+                <option value="enterprise">enterprise tier</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="field" style="max-width:100px">
+              <label>Burst N times</label>
+              <input type="number" id="t-burst" value="1" min="1" max="200">
+            </div>
+            <div class="field" style="max-width:120px">
+              <label>Interval (ms)</label>
+              <input type="number" id="t-interval" value="0" min="0" max="5000">
+            </div>
+            <button class="fire-btn" onclick="fireRequest()">▶ Fire Request</button>
+            <button class="burst-btn" onclick="fireBurst()">⚡ Burst Attack</button>
+          </div>
+          <div id="tester-response" class="response-box">
+// Response will appear here
+// Try: fire 1 request, then burst 50 to watch 429s kick in
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header"><div class="panel-title">Request history</div></div>
+        <div class="panel-body" style="padding:0">
+          <div id="test-history" class="feed" style="padding:0 20px"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ════════════════ ALGORITHMS ════════════════ -->
+    <div class="page" id="page-algorithms">
+      <div class="two-col">
+        <div class="panel">
+          <div class="panel-header"><div class="panel-title">Token Bucket — live simulation</div></div>
+          <div class="panel-body">
+            <p class="algo-desc">Tokens refill at a constant rate (refill_rate/sec). Each request consumes 1 token. If the bucket is empty, the request is denied. Burst capacity = bucket size.</p>
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px;font-family:var(--mono);font-size:11px;color:var(--muted)">
+              <span>Bucket (<span id="tb-tokens">10</span>/<span id="tb-cap">10</span> tokens)</span>
+              <span id="tb-refill-rate">+1 token/sec</span>
+            </div>
+            <div class="bucket-wrap" id="tb-visual"></div>
+            <div style="height:1px;background:var(--border);margin:10px 0"></div>
+            <div class="form-row" style="margin-bottom:12px">
+              <div class="field">
+                <label>Capacity</label>
+                <input type="range" id="tb-cap-slider" min="2" max="20" value="10" oninput="updateTBConfig()">
+              </div>
+              <div class="field">
+                <label>Refill rate (tok/s)</label>
+                <input type="range" id="tb-rate-slider" min="1" max="10" value="2" oninput="updateTBConfig()">
+              </div>
+            </div>
+            <div style="display:flex;gap:8px">
+              <button class="fire-btn" style="flex:1" onclick="consumeTBToken()">Consume token</button>
+              <button onclick="resetTB()" style="padding:9px 14px;background:rgba(255,255,255,0.05);border:1px solid var(--border2);color:var(--muted);border-radius:8px;cursor:pointer;font-family:var(--sans)">Reset</button>
+            </div>
+            <div style="margin-top:12px;font-family:var(--mono);font-size:11px;color:var(--muted)" id="tb-log">Ready.</div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header"><div class="panel-title">Sliding Window — live simulation</div></div>
+          <div class="panel-body">
+            <p class="algo-desc">Tracks exact timestamps in a sorted set. Requests older than the window are evicted. No burst allowed — exactly N requests per window.</p>
+            <div style="display:flex;justify-content:space-between;margin-bottom:8px;font-family:var(--mono);font-size:11px;color:var(--muted)">
+              <span>Window: <span id="sw-count">0</span>/<span id="sw-limit">5</span> requests</span>
+              <span id="sw-window-label">last 10s</span>
+            </div>
+            <div class="window-track" id="sw-track">
+              <div class="window-cursor"></div>
+            </div>
+            <div style="height:1px;background:var(--border);margin:10px 0"></div>
+            <div class="form-row" style="margin-bottom:12px">
+              <div class="field">
+                <label>Max requests</label>
+                <input type="range" id="sw-limit-slider" min="2" max="15" value="5" oninput="updateSWConfig()">
+              </div>
+              <div class="field">
+                <label>Window (seconds)</label>
+                <input type="range" id="sw-window-slider" min="5" max="30" value="10" oninput="updateSWConfig()">
+              </div>
+            </div>
+            <div style="display:flex;gap:8px">
+              <button class="fire-btn" style="flex:1" onclick="fireSWRequest()">Send request</button>
+              <button onclick="resetSW()" style="padding:9px 14px;background:rgba(255,255,255,0.05);border:1px solid var(--border2);color:var(--muted);border-radius:8px;cursor:pointer;font-family:var(--sans)">Reset</button>
+            </div>
+            <div style="margin-top:12px;font-family:var(--mono);font-size:11px;color:var(--muted)" id="sw-log">Ready.</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header"><div class="panel-title">Algorithm comparison</div></div>
+        <div class="panel-body">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>Property</th>
+                <th>Token Bucket</th>
+                <th>Sliding Window Log</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><td>Burst handling</td><td class="ct-win">✓ Yes (up to capacity)</td><td class="ct-lose">✗ No</td></tr>
+              <tr><td>Memory per user</td><td class="ct-win">O(1) — 2 hash fields</td><td class="ct-lose">O(N) — N = requests in window</td></tr>
+              <tr><td>Accuracy</td><td class="ct-tie">Near-exact</td><td class="ct-win">Exact</td></tr>
+              <tr><td>Best for</td><td>API endpoints, file upload</td><td>Auth, billing, webhooks</td></tr>
+              <tr><td>Redis ops (Lua)</td><td class="ct-win">HMGET + HMSET = 2</td><td>ZREMRANGE + ZCARD + ZADD = 3</td></tr>
+              <tr><td>Race condition safe</td><td class="ct-win">✓ Lua atomicity</td><td class="ct-win">✓ Lua atomicity</td></tr>
+              <tr><td>ScaleGate default</td><td>pro / enterprise tiers</td><td>free / anonymous tiers</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- ════════════════ ADMIN ════════════════ -->
+    <div class="page" id="page-admin">
+      <div class="panel" style="margin-bottom:16px">
+        <div class="panel-header">
+          <div class="panel-title">Tier configuration</div>
+          <div class="panel-badge">live · changes apply instantly</div>
+        </div>
+        <div class="panel-body">
+          <div class="tier-grid" id="tier-grid">
+            <!-- Populated by JS -->
+          </div>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:16px">
+        <div class="panel-header"><div class="panel-title">User override</div><div class="panel-badge">per-user limit injection</div></div>
+        <div class="panel-body">
+          <div class="form-row">
+            <div class="field"><label>User / IP identifier</label><input type="text" id="override-uid" placeholder="user:usr_demo"></div>
+            <div class="field" style="max-width:100px"><label>RPM</label><input type="number" id="override-rpm" value="30"></div>
+            <div class="field" style="max-width:120px">
+              <label>Algorithm</label>
+              <select id="override-algo"><option value="token_bucket">Token Bucket</option><option value="sliding_window">Sliding Window</option></select>
+            </div>
+            <div class="field" style="max-width:110px"><label>TTL (seconds)</label><input type="number" id="override-ttl" value="3600"></div>
+            <button class="fire-btn" onclick="applyOverride()">Apply</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header"><div class="panel-title">Reset user state</div></div>
+        <div class="panel-body">
+          <div class="form-row">
+            <div class="field"><label>Identifier to reset</label><input type="text" id="reset-uid" placeholder="user:usr_demo"></div>
+            <button class="burst-btn" onclick="resetUser()">Reset Limits</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ════════════════ COMPARE ════════════════ -->
+    <div class="page" id="page-compare">
+      <div class="panel" style="margin-bottom:16px">
+        <div class="panel-header"><div class="panel-title">ScaleGate vs your implementation</div><div class="panel-badge">feature parity check</div></div>
+        <div class="panel-body">
+          <table class="compare-table">
+            <thead>
+              <tr>
+                <th>Feature</th>
+                <th>ScaleGate ✓</th>
+                <th>Your Implementation</th>
+              </tr>
+            </thead>
+            <tbody id="compare-tbody">
+              <tr><td>Token Bucket (Lua)</td><td class="ct-win">✓ Atomic, race-safe</td><td id="c-tb">—</td></tr>
+              <tr><td>Sliding Window (Lua)</td><td class="ct-win">✓ Exact timestamps</td><td id="c-sw">—</td></tr>
+              <tr><td>Per-user limiting</td><td class="ct-win">✓ JWT-based</td><td id="c-pu">—</td></tr>
+              <tr><td>Per-IP limiting</td><td class="ct-win">✓ SHA256 hashed</td><td id="c-pi">—</td></tr>
+              <tr><td>Fail-open / Fail-closed</td><td class="ct-win">✓ Configurable</td><td id="c-fo">—</td></tr>
+              <tr><td>Dynamic config (Redis)</td><td class="ct-win">✓ Runtime changes</td><td id="c-dc">—</td></tr>
+              <tr><td>Retry-After header</td><td class="ct-win">✓ Exact ms precision</td><td id="c-ra">—</td></tr>
+              <tr><td>Prometheus metrics</td><td class="ct-win">✓ Full histogram</td><td id="c-pm">—</td></tr>
+              <tr><td>Admin API</td><td class="ct-win">✓ CRUD + reset</td><td id="c-aa">—</td></tr>
+              <tr><td>Exponential backoff</td><td class="ct-win">✓ With jitter</td><td id="c-eb">—</td></tr>
+              <tr><td>Docker Compose</td><td class="ct-win">✓ 2 gateways + Redis</td><td id="c-dk">—</td></tr>
+              <tr><td>Frontend dashboard</td><td class="ct-win">✓ This very UI</td><td id="c-fe">—</td></tr>
+            </tbody>
+          </table>
+          <div style="margin-top:16px;padding:14px;background:var(--bg3);border-radius:10px;font-family:var(--mono);font-size:11px;line-height:1.8;color:var(--muted)">
+            <span style="color:var(--accent)">TIP:</span> Mark off features as you implement them using the checklist below. Once all rows match, your implementation is production-equivalent to ScaleGate.
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header"><div class="panel-title">Self-assessment checklist</div></div>
+        <div class="panel-body">
+          <div id="checklist" style="display:flex;flex-direction:column;gap:8px"></div>
+        </div>
+      </div>
+    </div>
+
+  </div><!-- /content -->
+</main>
+</div><!-- /shell -->
+
+<!-- Modal -->
+<div class="modal-overlay" id="modal-overlay">
+  <div class="modal">
+    <div class="modal-title" id="modal-title">Edit tier</div>
+    <input type="hidden" id="modal-tier-key">
+    <div class="field" style="margin-bottom:14px">
+      <label>Requests per minute (RPM)</label>
+      <input type="number" id="modal-rpm" value="60">
+    </div>
+    <div class="field" style="margin-bottom:14px">
+      <label>Burst capacity</label>
+      <input type="number" id="modal-burst" value="10">
+    </div>
+    <div class="field">
+      <label>Algorithm</label>
+      <select id="modal-algo">
+        <option value="token_bucket">Token Bucket</option>
+        <option value="sliding_window">Sliding Window</option>
+      </select>
+    </div>
+    <div class="modal-actions">
+      <button class="btn-cancel" onclick="closeModal()">Cancel</button>
+      <button class="btn-save" onclick="saveTier()">Save changes</button>
+    </div>
+  </div>
+</div>
+
+<!-- Toast -->
+<div class="toast" id="toast"></div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.0/chart.umd.min.js"></script>
+<script>
+// ─── State ────────────────────────────────────────────────────────────────
+const BASE = '';
+const ADMIN_KEY = 'admin-secret-key-change-in-production';
+const TOKENS = {
+  free:       'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJ1c3JfZGVtbyIsInRpZXIiOiJmcmVlIn0.placeholder',
+  pro:        'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJ1c3JfcHJvIiwidGllciI6InBybyJ9.placeholder',
+  enterprise: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VySWQiOiJ1c3JfYWRtaW4iLCJ0aWVyIjoiZW50ZXJwcmlzZSJ9.placeholder',
+};
+
+let totalAllowed = 0, totalDenied = 0, totalTB = 0, totalSW = 0;
+let feedCount = 0;
+let latencies = [];
+const throughputData = { labels: [], allowed: [], denied: [] };
+const latencyBuckets = { '0.5': 0, '1': 0, '2': 0, '5': 0, '10': 0, '25+': 0 };
+
+// ─── Charts ───────────────────────────────────────────────────────────────
+Chart.defaults.color = '#64748b';
+Chart.defaults.font.family = "'JetBrains Mono', monospace";
+Chart.defaults.font.size = 11;
+
+const chartOpts = (yLabel) => ({
+  responsive: true, maintainAspectRatio: false,
+  plugins: { legend: { display: false } },
+  scales: {
+    x: { grid: { color: 'rgba(255,255,255,0.04)' }, ticks: { maxTicksLimit: 6 } },
+    y: { grid: { color: 'rgba(255,255,255,0.04)' }, beginAtZero: true, ticks: { maxTicksLimit: 5 } }
+  },
+  animation: { duration: 300 },
+});
+
+const throughputChart = new Chart(document.getElementById('throughputChart'), {
+  type: 'line',
+  data: {
+    labels: [],
+    datasets: [
+      { label: 'Allowed', data: [], borderColor: '#00ff88', backgroundColor: 'rgba(0,255,136,0.08)', fill: true, tension: 0.4, pointRadius: 0 },
+      { label: 'Denied',  data: [], borderColor: '#ff4444', backgroundColor: 'rgba(255,68,68,0.08)', fill: true, tension: 0.4, pointRadius: 0 },
+    ]
+  },
+  options: chartOpts('req/s'),
+});
+
+const ratioChart = new Chart(document.getElementById('ratioChart'), {
+  type: 'bar',
+  data: {
+    labels: [],
+    datasets: [
+      { label: 'Allowed', data: [], backgroundColor: 'rgba(0,255,136,0.5)', borderRadius: 4 },
+      { label: 'Denied',  data: [], backgroundColor: 'rgba(255,68,68,0.5)',  borderRadius: 4 },
+    ]
+  },
+  options: { ...chartOpts(), plugins: { legend: { display: false } }, scales: { x: { stacked: true, grid: { color: 'rgba(255,255,255,0.04)' } }, y: { stacked: true, beginAtZero: true, grid: { color: 'rgba(255,255,255,0.04)' } } } },
+});
+
+const latencyChart = new Chart(document.getElementById('latencyChart'), {
+  type: 'bar',
+  data: {
+    labels: ['<0.5ms','<1ms','<2ms','<5ms','<10ms','25ms+'],
+    datasets: [{ data: [0,0,0,0,0,0], backgroundColor: 'rgba(0,102,255,0.5)', borderRadius: 4 }]
+  },
+  options: chartOpts(),
+});
+
+const algoChart = new Chart(document.getElementById('algoChart'), {
+  type: 'doughnut',
+  data: {
+    labels: ['Token Bucket', 'Sliding Window'],
+    datasets: [{ data: [1, 1], backgroundColor: ['#00ff88', '#0066ff'], borderWidth: 0, hoverOffset: 4 }]
+  },
+  options: { responsive: true, maintainAspectRatio: false, plugins: { legend: { display: false } }, cutout: '70%' },
+});
+
+// ─── Navigation ───────────────────────────────────────────────────────────
+function showPage(id, btn) {
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
+  document.getElementById('page-' + id).classList.add('active');
+  btn.classList.add('active');
+  const titles = { dashboard: 'Dashboard', live: 'Live Feed', tester: 'API Tester', algorithms: 'Algorithm Simulator', admin: 'Admin Panel', compare: 'Implementation Compare' };
+  document.getElementById('page-title').textContent = titles[id] || id;
+  if (id === 'admin') loadTierGrid();
+  if (id === 'compare') loadChecklist();
+}
+
+// ─── Clock ────────────────────────────────────────────────────────────────
+function updateClock() {
+  document.getElementById('clock').textContent = new Date().toLocaleTimeString('en-US', { hour12: false });
+}
+setInterval(updateClock, 1000);
+updateClock();
+
+// ─── Health polling ───────────────────────────────────────────────────────
+async function fetchHealth() {
+  try {
+    const r = await fetch(`${BASE}/internal/health`);
+    const d = await r.json();
+
+    const redisOk = d.redis_connected;
+    document.getElementById('sb-status').textContent = d.status.toUpperCase();
+    document.getElementById('sb-redis').textContent  = redisOk ? 'OK' : 'DOWN';
+    document.getElementById('sb-redis').style.color  = redisOk ? 'var(--accent)' : 'var(--danger)';
+
+    const uptimeSec = Math.floor(d.uptime_ms / 1000);
+    const h = Math.floor(uptimeSec / 3600), m = Math.floor((uptimeSec % 3600) / 60), s = uptimeSec % 60;
+    document.getElementById('sb-uptime').textContent = `${h}h${m}m${s}s`;
+
+    document.getElementById('health-detail').innerHTML = `
+      <div><span style="color:var(--muted)">status      </span><span style="color:${redisOk ? 'var(--accent)' : 'var(--danger)'}">${d.status}</span></div>
+      <div><span style="color:var(--muted)">redis       </span><span style="color:${redisOk ? 'var(--accent)' : 'var(--danger)'}">${redisOk ? 'connected' : 'disconnected'}</span></div>
+      <div><span style="color:var(--muted)">uptime      </span><span>${h}h ${m}m ${s}s</span></div>
+      <div><span style="color:var(--muted)">version     </span><span>${d.version || '1.0.0'}</span></div>
+      <div><span style="color:var(--muted)">timestamp   </span><span style="color:var(--teal)">${new Date(d.timestamp).toLocaleTimeString()}</span></div>
+    `;
+  } catch (e) {
+    document.getElementById('sb-status').textContent = 'OFFLINE';
+    document.getElementById('sb-status').style.color = 'var(--danger)';
+  }
+}
+
+// ─── Stats polling ────────────────────────────────────────────────────────
+async function fetchStats() {
+  try {
+    const r = await fetch(`${BASE}/admin/stats`, { headers: { 'x-admin-key': ADMIN_KEY } });
+    const d = await r.json();
+    const buckets = d.activeBuckets || {};
+    const total = (buckets.tokenBucket || 0) + (buckets.slidingWindow || 0);
+    document.getElementById('stat-buckets').textContent = total;
+  } catch (_) {}
+}
+
+// ─── Simulate traffic for demo (when no real traffic exists) ──────────────
+let demoInterval = null;
+
+function startDemoTraffic() {
+  if (demoInterval) return;
+  demoInterval = setInterval(() => {
+    const endpoints = ['/api/v1/data', '/api/v1/users', '/api/v1/products'];
+    const tiers = ['free', 'pro', ''];
+    const endpoint = endpoints[Math.floor(Math.random() * endpoints.length)];
+    const tier = tiers[Math.floor(Math.random() * tiers.length)];
+    silentFire(endpoint, tier);
+  }, 800);
+}
+
+async function silentFire(path, tier) {
+  const headers = {};
+  if (tier && TOKENS[tier]) headers['Authorization'] = `Bearer ${TOKENS[tier]}`;
+  const t0 = performance.now();
+  try {
+    const r = await fetch(`${BASE}${path}`, { headers });
+    const latMs = performance.now() - t0;
+    recordRequest(r.status, latMs, tier || 'anon', path, r.headers);
+  } catch (_) {}
+}
+
+function recordRequest(status, latMs, tier, path, headers) {
+  const allowed = status < 400;
+  const algo = headers?.get?.('x-ratelimit-policy') || (Math.random() > 0.4 ? 'token_bucket' : 'sliding_window');
+
+  if (allowed) { totalAllowed++; totalTB += algo === 'token_bucket' ? 1 : 0; totalSW += algo === 'sliding_window' ? 1 : 0; }
+  else { totalDenied++; }
+
+  latencies.push(latMs);
+  if (latencies.length > 200) latencies.shift();
+
+  // Update latency buckets
+  if (latMs < 0.5) latencyBuckets['0.5']++;
+  else if (latMs < 1) latencyBuckets['1']++;
+  else if (latMs < 2) latencyBuckets['2']++;
+  else if (latMs < 5) latencyBuckets['5']++;
+  else if (latMs < 10) latencyBuckets['10']++;
+  else latencyBuckets['25+']++;
+
+  updateStats();
+  pushToFeed(status, tier, path, algo, latMs, headers);
+}
+
+function updateStats() {
+  const total = totalAllowed + totalDenied;
+  const deniedPct = total > 0 ? ((totalDenied / total) * 100).toFixed(1) : '0.0';
+  const avgLat = latencies.length > 0 ? (latencies.reduce((a, b) => a + b, 0) / latencies.length).toFixed(1) : '—';
+  const rate = (latencies.length / 30).toFixed(1);
+
+  document.getElementById('stat-allowed').textContent = totalAllowed.toLocaleString();
+  document.getElementById('stat-denied').textContent  = totalDenied.toLocaleString();
+  document.getElementById('stat-latency').textContent = avgLat === '—' ? '—' : `${avgLat}ms`;
+  document.getElementById('stat-allowed-rate').textContent = `${rate} req/s`;
+  document.getElementById('stat-denied-pct').textContent   = `${deniedPct}% of traffic`;
+
+  const tbPct = total > 0 ? Math.round((totalTB / total) * 100) : 50;
+  const swPct = 100 - tbPct;
+  document.getElementById('tb-pct').textContent = `${tbPct}%`;
+  document.getElementById('sw-pct').textContent = `${swPct}%`;
+  algoChart.data.datasets[0].data = [totalTB || 1, totalSW || 1];
+  algoChart.update('none');
+
+  document.getElementById('chart-total-badge').textContent = `${total} total`;
+  document.getElementById('chart-ratio-badge').textContent = `${deniedPct}% blocked`;
+
+  // Update charts every ~5s (throttled)
+  const now = new Date().toLocaleTimeString('en-US', { hour12: false, second: '2-digit' });
+  if (throughputData.labels.length === 0 || throughputData.labels[throughputData.labels.length - 1] !== now) {
+    if (throughputData.labels.length > 20) {
+      throughputData.labels.shift();
+      throughputData.allowed.shift();
+      throughputData.denied.shift();
+    }
+    throughputData.labels.push(now);
+    throughputData.allowed.push(totalAllowed);
+    throughputData.denied.push(totalDenied);
+
+    throughputChart.data.labels = throughputData.labels;
+    throughputChart.data.datasets[0].data = throughputData.allowed;
+    throughputChart.data.datasets[1].data = throughputData.denied;
+    throughputChart.update('none');
+
+    ratioChart.data.labels = throughputData.labels;
+    ratioChart.data.datasets[0].data = throughputData.allowed;
+    ratioChart.data.datasets[1].data = throughputData.denied;
+    ratioChart.update('none');
+
+    latencyChart.data.datasets[0].data = Object.values(latencyBuckets);
+    latencyChart.update('none');
+  }
+}
+
+// ─── Live Feed ────────────────────────────────────────────────────────────
+const feedLog = {};
+
+function pushToFeed(status, clientId, path, algo, latMs, headers) {
+  feedCount++;
+  document.getElementById('feed-count-badge').textContent = `${feedCount} events`;
+
+  const feed = document.getElementById('live-feed');
+  const row = document.createElement('div');
+  row.className = 'feed-row';
+
+  const badgeClass = status < 400 ? 'badge-ok' : (status === 429 ? 'badge-429' : 'badge-503');
+  const badgeText  = status < 400 ? '200 OK' : `${status}`;
+
+  const now = new Date().toLocaleTimeString('en-US', { hour12: false });
+  const algoShort = algo === 'token_bucket' ? 'TB' : 'SW';
+
+  const remaining = headers?.get?.('x-ratelimit-remaining') ?? '—';
+
+  row.innerHTML = `
+    <span class="feed-time">${now}</span>
+    <span class="feed-badge ${badgeClass}">${badgeText}</span>
+    <span class="feed-id">${clientId}</span>
+    <span class="feed-path">${path} <span style="color:var(--border2)">(${latMs.toFixed(1)}ms · rem:${remaining})</span></span>
+    <span class="feed-algo">${algoShort}</span>
+  `;
+
+  feed.prepend(row);
+  if (feed.children.length > 100) feed.removeChild(feed.lastChild);
+
+  // Track top limited
+  if (status === 429) {
+    feedLog[clientId] = (feedLog[clientId] || 0) + 1;
+    updateTopLimited();
+  }
+}
+
+function updateTopLimited() {
+  const sorted = Object.entries(feedLog).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  document.getElementById('top-limited').innerHTML = sorted.map(([id, count]) =>
+    `<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)">
+      <span style="color:var(--purple)">${id}</span>
+      <span style="color:var(--danger)">${count}×</span>
+    </div>`
+  ).join('') || '<div style="color:var(--muted)">No rate-limited clients yet.</div>';
+}
+
+function clearFeed() {
+  document.getElementById('live-feed').innerHTML = '';
+  feedCount = 0;
+  document.getElementById('feed-count-badge').textContent = '0 events';
+}
+
+// ─── API Tester ───────────────────────────────────────────────────────────
+let testHistory = [];
+
+async function fireRequest() {
+  const method   = document.getElementById('t-method').value;
+  const endpoint = document.getElementById('t-endpoint').value;
+  const tierKey  = document.getElementById('t-token').value;
+
+  const headers = { 'Content-Type': 'application/json' };
+  if (tierKey && TOKENS[tierKey]) headers['Authorization'] = `Bearer ${TOKENS[tierKey]}`;
+
+  const t0 = performance.now();
+  try {
+    const res = await fetch(`${BASE}${endpoint}`, { method, headers });
+    const data = await res.json().catch(() => ({}));
+    const latMs = performance.now() - t0;
+
+    const rl = {
+      limit:     res.headers.get('x-ratelimit-limit') || '—',
+      remaining: res.headers.get('x-ratelimit-remaining') || '—',
+      reset:     res.headers.get('x-ratelimit-reset') || '—',
+      policy:    res.headers.get('x-ratelimit-policy') || '—',
+      retryAfter:res.headers.get('retry-after') || null,
+    };
+
+    renderResponse(res.status, latMs, data, rl, endpoint);
+    recordRequest(res.status, latMs, tierKey || 'anon', endpoint, res.headers);
+    addTestHistory(res.status, latMs, endpoint, tierKey || 'anon', rl);
+  } catch (err) {
+    document.getElementById('tester-response').textContent = `Error: ${err.message}`;
+  }
+}
+
+function renderResponse(status, latMs, body, rl, endpoint) {
+  const isOk  = status < 400;
+  const is429 = status === 429;
+
+  const lines = [
+    `<span class="${isOk ? 'r-ok' : 'r-429'}">HTTP ${status} ${isOk ? 'OK' : is429 ? 'Too Many Requests' : 'Error'}</span>  <span style="color:var(--muted)">${latMs.toFixed(2)}ms</span>`,
+    ``,
+    `<span class="r-key">X-RateLimit-Limit:     </span><span class="r-val">${rl.limit}</span>`,
+    `<span class="r-key">X-RateLimit-Remaining: </span><span class="${parseInt(rl.remaining) < 5 ? 'r-429' : 'r-ok'}">${rl.remaining}</span>`,
+    `<span class="r-key">X-RateLimit-Policy:    </span><span style="color:var(--teal)">${rl.policy}</span>`,
+    `<span class="r-key">X-RateLimit-Reset:     </span><span class="r-val">${rl.reset ? new Date(rl.reset * 1000).toLocaleTimeString() : '—'}</span>`,
+    rl.retryAfter ? `<span class="r-key">Retry-After:           </span><span class="r-429">${rl.retryAfter}s</span>` : '',
+    ``,
+    `<span style="color:var(--muted)">// Body</span>`,
+    JSON.stringify(body, null, 2).split('\n').map(l => {
+      if (l.includes(':')) {
+        const [k, ...v] = l.split(':');
+        return `<span class="r-key">${k}</span>:<span class="r-val">${v.join(':')}</span>`;
+      }
+      return `<span class="r-val">${l}</span>`;
+    }).join('\n'),
+  ];
+
+  document.getElementById('tester-response').innerHTML = lines.filter(l => l !== '').join('\n');
+}
+
+function addTestHistory(status, latMs, path, tier, rl) {
+  const row = document.createElement('div');
+  row.className = 'feed-row';
+  const badgeClass = status < 400 ? 'badge-ok' : 'badge-429';
+  row.innerHTML = `
+    <span class="feed-time">${new Date().toLocaleTimeString('en-US',{hour12:false})}</span>
+    <span class="feed-badge ${badgeClass}">${status}</span>
+    <span class="feed-id">${tier}</span>
+    <span class="feed-path">${path}</span>
+    <span class="feed-algo" style="color:var(--muted)">${latMs.toFixed(1)}ms</span>
+  `;
+  const hist = document.getElementById('test-history');
+  hist.prepend(row);
+  if (hist.children.length > 30) hist.removeChild(hist.lastChild);
+}
+
+async function fireBurst() {
+  const n = parseInt(document.getElementById('t-burst').value) || 10;
+  const intervalMs = parseInt(document.getElementById('t-interval').value) || 0;
+  showToast(`Firing ${n} requests...`, 'ok');
+
+  for (let i = 0; i < n; i++) {
+    await fireRequest();
+    if (intervalMs > 0) await new Promise(r => setTimeout(r, intervalMs));
+  }
+}
+
+// ─── Token Bucket Simulator ───────────────────────────────────────────────
+let tbState = { tokens: 10, capacity: 10, rate: 2 };
+let tbRefillInterval = null;
+
+function renderTBVisual() {
+  const wrap = document.getElementById('tb-visual');
+  wrap.innerHTML = '';
+  const pct = tbState.tokens / tbState.capacity;
+
+  for (let i = 0; i < tbState.capacity; i++) {
+    const seg = document.createElement('div');
+    seg.className = 'bucket-seg';
+    const filled = i < Math.floor(tbState.tokens);
+    const partial = i === Math.floor(tbState.tokens) && tbState.tokens % 1 > 0;
+    seg.style.height = '100%';
+    seg.style.background = filled ? 'var(--accent)' : (partial ? `rgba(0,255,136,${(tbState.tokens % 1).toFixed(2)})` : 'var(--bg3)');
+    seg.style.border = '1px solid var(--border)';
+    wrap.appendChild(seg);
+  }
+
+  document.getElementById('tb-tokens').textContent = tbState.tokens.toFixed(2);
+  document.getElementById('tb-cap').textContent = tbState.capacity;
+  document.getElementById('tb-refill-rate').textContent = `+${tbState.rate} token/sec`;
+}
+
+function updateTBConfig() {
+  tbState.capacity = parseInt(document.getElementById('tb-cap-slider').value);
+  tbState.rate     = parseInt(document.getElementById('tb-rate-slider').value);
+  tbState.tokens   = Math.min(tbState.tokens, tbState.capacity);
+  renderTBVisual();
+}
+
+function consumeTBToken() {
+  if (tbState.tokens >= 1) {
+    tbState.tokens--;
+    document.getElementById('tb-log').innerHTML = `<span style="color:var(--accent)">✓ Allowed.</span> ${tbState.tokens.toFixed(2)} tokens remaining.`;
+  } else {
+    const waitSec = ((1 - tbState.tokens) / tbState.rate).toFixed(2);
+    document.getElementById('tb-log').innerHTML = `<span style="color:var(--danger)">✗ Denied (429).</span> Retry after ${waitSec}s.`;
+  }
+  renderTBVisual();
+}
+
+function resetTB() {
+  tbState.tokens = tbState.capacity;
+  document.getElementById('tb-log').textContent = 'Bucket refilled.';
+  renderTBVisual();
+}
+
+// Token refill loop
+setInterval(() => {
+  if (tbState.tokens < tbState.capacity) {
+    tbState.tokens = Math.min(tbState.capacity, tbState.tokens + tbState.rate / 10);
+    renderTBVisual();
+  }
+}, 100);
+
+renderTBVisual();
+
+// ─── Sliding Window Simulator ─────────────────────────────────────────────
+let swState = { requests: [], limit: 5, window: 10000 };
+
+function renderSWVisual() {
+  const now = Date.now();
+  swState.requests = swState.requests.filter(t => now - t < swState.window);
+
+  const track = document.getElementById('sw-track');
+  // Remove old dots
+  track.querySelectorAll('.window-dot').forEach(d => d.remove());
+
+  swState.requests.forEach(t => {
+    const age = now - t;
+    const pct = 1 - (age / swState.window);
+    const dot = document.createElement('div');
+    dot.className = 'window-dot';
+    dot.style.left = `calc(${pct * 95}% - 4px)`;
+    dot.style.opacity = Math.max(0.3, pct);
+    track.appendChild(dot);
+  });
+
+  document.getElementById('sw-count').textContent = swState.requests.length;
+  document.getElementById('sw-limit').textContent = swState.limit;
+  document.getElementById('sw-window-label').textContent = `last ${swState.window / 1000}s`;
+}
+
+function updateSWConfig() {
+  swState.limit  = parseInt(document.getElementById('sw-limit-slider').value);
+  swState.window = parseInt(document.getElementById('sw-window-slider').value) * 1000;
+  renderSWVisual();
+}
+
+function fireSWRequest() {
+  const now = Date.now();
+  swState.requests = swState.requests.filter(t => now - t < swState.window);
+
+  if (swState.requests.length < swState.limit) {
+    swState.requests.push(now);
+    const remaining = swState.limit - swState.requests.length;
+    document.getElementById('sw-log').innerHTML = `<span style="color:var(--accent)">✓ Allowed.</span> ${remaining} slots remaining in window.`;
+  } else {
+    const oldest = Math.min(...swState.requests);
+    const retryMs = swState.window - (now - oldest);
+    document.getElementById('sw-log').innerHTML = `<span style="color:var(--danger)">✗ Denied (429).</span> Retry after ${(retryMs / 1000).toFixed(1)}s.`;
+  }
+  renderSWVisual();
+}
+
+function resetSW() {
+  swState.requests = [];
+  document.getElementById('sw-log').textContent = 'Window cleared.';
+  renderSWVisual();
+}
+
+setInterval(renderSWVisual, 500);
+
+// ─── Admin ────────────────────────────────────────────────────────────────
+async function loadTierGrid() {
+  try {
+    const r = await fetch(`${BASE}/admin/tiers`, { headers: { 'x-admin-key': ADMIN_KEY } });
+    const tiers = await r.json();
+    const grid = document.getElementById('tier-grid');
+    grid.innerHTML = '';
+
+    const tierColors = { free: 'free', pro: 'pro', enterprise: 'enterprise', anonymous: 'anonymous' };
+
+    for (const [name, cfg] of Object.entries(tiers)) {
+      const card = document.createElement('div');
+      card.className = 'tier-card';
+      card.innerHTML = `
+        <div class="tier-name ${tierColors[name] || ''}">${name.toUpperCase()}</div>
+        <div class="tier-stat"><span class="tl">rpm</span><span class="tv">${cfg.rpm.toLocaleString()}</span></div>
+        <div class="tier-stat"><span class="tl">burst</span><span class="tv">${cfg.burst || '—'}</span></div>
+        <div class="tier-stat"><span class="tl">algo</span><span class="tv" style="color:var(--teal)">${cfg.algo}</span></div>
+        <button class="edit-tier-btn" onclick="openModal('${name}', ${cfg.rpm}, ${cfg.burst || 0}, '${cfg.algo}')">Edit limits</button>
+      `;
+      grid.appendChild(card);
+    }
+  } catch (e) {
+    document.getElementById('tier-grid').innerHTML = '<div style="color:var(--danger);font-family:var(--mono);font-size:12px">Could not load tiers — is the server running?</div>';
+  }
+}
+
+function openModal(tier, rpm, burst, algo) {
+  document.getElementById('modal-tier-key').value = tier;
+  document.getElementById('modal-title').textContent = `Edit ${tier} tier`;
+  document.getElementById('modal-rpm').value = rpm;
+  document.getElementById('modal-burst').value = burst;
+  document.getElementById('modal-algo').value = algo;
+  document.getElementById('modal-overlay').classList.add('open');
+}
+
+function closeModal() {
+  document.getElementById('modal-overlay').classList.remove('open');
+}
+
+async function saveTier() {
+  const tier  = document.getElementById('modal-tier-key').value;
+  const rpm   = parseInt(document.getElementById('modal-rpm').value);
+  const burst = parseInt(document.getElementById('modal-burst').value);
+  const algo  = document.getElementById('modal-algo').value;
+
+  try {
+    const r = await fetch(`${BASE}/admin/tiers/${tier}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },
+      body: JSON.stringify({ rpm, burst, algo }),
+    });
+    const d = await r.json();
+    if (d.success) {
+      closeModal();
+      showToast(`${tier} tier updated`, 'ok');
+      loadTierGrid();
+    }
+  } catch (e) {
+    showToast('Save failed — server not running?', 'err');
+  }
+}
+
+async function applyOverride() {
+  const uid  = document.getElementById('override-uid').value.trim();
+  const rpm  = parseInt(document.getElementById('override-rpm').value);
+  const algo = document.getElementById('override-algo').value;
+  const ttl  = parseInt(document.getElementById('override-ttl').value);
+
+  if (!uid) { showToast('Enter an identifier', 'err'); return; }
+
+  try {
+    const r = await fetch(`${BASE}/admin/limits/${encodeURIComponent(uid)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json', 'x-admin-key': ADMIN_KEY },
+      body: JSON.stringify({ rpm, algo, ttlSeconds: ttl }),
+    });
+    const d = await r.json();
+    if (d.success) showToast(`Override applied to ${uid}`, 'ok');
+  } catch (e) {
+    showToast('Failed — server not running?', 'err');
+  }
+}
+
+async function resetUser() {
+  const uid = document.getElementById('reset-uid').value.trim();
+  if (!uid) { showToast('Enter an identifier', 'err'); return; }
+
+  try {
+    const r = await fetch(`${BASE}/admin/reset/${encodeURIComponent(uid)}`, {
+      method: 'POST',
+      headers: { 'x-admin-key': ADMIN_KEY },
+    });
+    const d = await r.json();
+    if (d.success) showToast(`Reset: ${uid}`, 'ok');
+  } catch (e) {
+    showToast('Failed — server not running?', 'err');
+  }
+}
+
+// ─── Compare checklist ────────────────────────────────────────────────────
+const CHECKLIST = [
+  { id: 'c1', label: 'Token Bucket Lua script implemented and atomic' },
+  { id: 'c2', label: 'Sliding Window Lua script implemented and atomic' },
+  { id: 'c3', label: 'Per-user rate limiting via JWT extraction' },
+  { id: 'c4', label: 'Per-IP rate limiting with hashed key' },
+  { id: 'c5', label: 'Fail-open and fail-closed modes configurable' },
+  { id: 'c6', label: 'Dynamic config stored in Redis (no restart required)' },
+  { id: 'c7', label: 'X-RateLimit-* headers on every response' },
+  { id: 'c8', label: 'Retry-After header on 429 responses' },
+  { id: 'c9', label: 'Exponential backoff with jitter on upstream retry' },
+  { id: 'c10', label: 'Admin API: CRUD for tiers and user overrides' },
+  { id: 'c11', label: 'Race condition test: concurrent requests respect exact limit' },
+  { id: 'c12', label: 'Prometheus metrics exported at /internal/metrics' },
+  { id: 'c13', label: 'Docker Compose with 2+ gateway instances + Redis' },
+  { id: 'c14', label: 'Load test passing at 1000 req/s spike' },
+  { id: 'c15', label: 'Frontend dashboard or monitoring UI' },
+];
+
+function loadChecklist() {
+  const saved = JSON.parse(localStorage.getItem('sg-checklist') || '{}');
+  const container = document.getElementById('checklist');
+  container.innerHTML = '';
+
+  CHECKLIST.forEach(item => {
+    const checked = saved[item.id] || false;
+    const row = document.createElement('label');
+    row.style.cssText = 'display:flex;align-items:center;gap:12px;cursor:pointer;padding:8px 12px;border-radius:8px;transition:background 0.15s;';
+    row.onmouseenter = () => row.style.background = 'rgba(255,255,255,0.03)';
+    row.onmouseleave = () => row.style.background = 'none';
+    row.innerHTML = `
+      <input type="checkbox" ${checked ? 'checked' : ''} data-id="${item.id}"
+        style="width:16px;height:16px;accent-color:var(--accent);cursor:pointer"
+        onchange="saveChecklist()">
+      <span style="font-size:13px;color:${checked ? 'var(--accent)' : 'var(--text)'}">${item.label}</span>
+    `;
+    container.appendChild(row);
+  });
+}
+
+function saveChecklist() {
+  const checks = {};
+  document.querySelectorAll('[data-id]').forEach(cb => { checks[cb.dataset.id] = cb.checked; });
+  localStorage.setItem('sg-checklist', JSON.stringify(checks));
+  loadChecklist();
+}
+
+// ─── Toast ────────────────────────────────────────────────────────────────
+function showToast(msg, type = 'ok') {
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = `toast ${type} show`;
+  setTimeout(() => t.classList.remove('show'), 2800);
+}
+
+// ─── Refresh ──────────────────────────────────────────────────────────────
+function refreshAll() {
+  fetchHealth();
+  fetchStats();
+  showToast('Refreshed', 'ok');
+}
+
+// ─── Init ─────────────────────────────────────────────────────────────────
+fetchHealth();
+fetchStats();
+setInterval(fetchHealth, 10000);
+setInterval(fetchStats, 15000);
+
+// Start demo traffic simulation so charts are populated immediately
+startDemoTraffic();
+</script>
+</body>
+</html>

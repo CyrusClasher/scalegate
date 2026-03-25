@@ -1,0 +1,55 @@
+config:
+  target: "http://localhost:3000"
+  phases:
+    - name: "Warm up"
+      duration: 15
+      arrivalRate: 10
+    - name: "Ramp up"
+      duration: 30
+      arrivalRate: 50
+    - name: "Sustained load"
+      duration: 60
+      arrivalRate: 200
+    - name: "Spike"
+      duration: 15
+      arrivalRate: 1000
+    - name: "Cool down"
+      duration: 10
+      arrivalRate: 10
+
+  defaults:
+    headers:
+      Content-Type: "application/json"
+
+scenarios:
+  - name: "Authenticated API - Pro tier"
+    weight: 50
+    flow:
+      - get:
+          url: "/api/v1/data"
+          headers:
+            Authorization: "Bearer pro-demo-token"
+          expect:
+            - statusCode:
+                oneOf: [200, 429]
+
+  - name: "Anonymous IP request"
+    weight: 30
+    flow:
+      - get:
+          url: "/api/v1/data"
+          expect:
+            - statusCode:
+                oneOf: [200, 429]
+
+  - name: "Auth endpoint (strict)"
+    weight: 20
+    flow:
+      - post:
+          url: "/auth/login"
+          json:
+            email: "demo@example.com"
+            password: "demo123"
+          expect:
+            - statusCode:
+                oneOf: [200, 429, 401]
